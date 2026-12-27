@@ -1,0 +1,34 @@
+package minesweeper.protocol;
+
+public enum MessageType {
+    CONNECT,
+    CONNECT_RESULT,
+
+    CREATE_ROOM,
+    ROOM_CREATED,
+    JOIN_ROOM,
+    READY,
+    ROOM_UPDATE,
+    GAME_START,
+
+    OPEN_CELL,
+    CELL_RESULT,
+    PLACE_FLAG,
+    FLAG_RESULT,
+    PLAYER_PROGRESS,
+
+    USE_ABILITY,
+    ABILITY_RESULT,
+    ABILITY_EFFECT,
+    EFFECT_EXPIRED,
+
+    GAME_PAUSED,
+    GAME_RESUMED,
+    PLAYER_DISCONNECTED,
+    PLAYER_RECONNECTED,
+    RECONNECT_TIMEOUT,
+
+    GAME_OVER,
+    ERROR,
+    CHAT
+}
