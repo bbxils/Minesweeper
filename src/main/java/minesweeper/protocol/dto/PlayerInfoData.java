@@ -4,6 +4,7 @@ package minesweeper.protocol.dto;
  * Один игрок внутри ROOM_UPDATE.
  */
 public class PlayerInfoData {
+    private boolean connected = true;
     private String playerId;
     private String nickname;
     private boolean ready;
@@ -27,5 +28,9 @@ public class PlayerInfoData {
 
     public boolean isReady() {
         return ready;
+    }
+
+    public boolean isConnected() {
+        return connected;
     }
 }
