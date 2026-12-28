@@ -1,0 +1,135 @@
+package minesweeper.server;
+import java.util.*;
+import java.util.concurrent.*;
+import minesweeper.game.GameBoard;
+import minesweeper.protocol.*;
+import minesweeper.protocol.dto.*;
+import minesweeper.util.JsonUtils;
+
+/** Комната на двух игроков. synchronized: действия идут по очереди. */
+class Room {
+    private static class Member {
+        final ClientHandler client;
+        boolean ready;
+        final GameSession.PlayerState state = new GameSession.PlayerState();
+        Member(ClientHandler client) { this.client = client; }
+    }
+    private enum Status { WAITING, RUNNING, PAUSED, FINISHED }
+    private final String code;
+    private final Server server;
+    private final List<Member> members = new ArrayList<>();
+    private Status status = Status.WAITING;
+    private GameSession game;
+    private ScheduledFuture<?> timeout;
+
+    Room(String code, Server server) { this.code = code; this.server = server; }
+
+    synchronized void join(ClientHandler c) {
+        if (status == Status.FINISHED) throw new ProtocolException(ErrorCode.ROOM_NOT_FOUND, "Комната закрыта");
+
+        if (status != Status.WAITING) throw new ProtocolException(ErrorCode.GAME_ALREADY_STARTED, "Матч уже идёт");
+
+        if (members.size() == 2) throw new ProtocolException(ErrorCode.ROOM_FULL, "Комната заполнена");
+
+        members.add(new Member(c));
+        c.room = this;
+        sendUpdate();
+    }
+
+    synchronized void handle(ClientHandler c, ProtocolMessage m) {
+        Member me = members.stream().filter(x -> x.client == c).findFirst()
+                .orElseThrow(() -> new ProtocolException(ErrorCode.NOT_IN_ROOM, "Вы не в комнате"));
+        String id = m.getRequestId();
+        switch (m.getType()) {
+            case READY -> {
+                if (status != Status.WAITING)
+                    throw new ProtocolException(ErrorCode.GAME_ALREADY_STARTED, "Матч уже идёт");
+                me.ready = JsonUtils.data(m, ReadyData.class, "ready").isReady();
+                sendUpdate();
+                if (members.size() == 2 && members.stream().allMatch(x -> x.ready)) {
+                    status = Status.RUNNING;
+                    game = new GameSession();
+                    broadcast(MessageType.GAME_START, new GameStartData(
+                            GameBoard.SIZE, GameBoard.SIZE, GameBoard.MINES, GameBoard.SAFE));
+                }
+            }
+            case OPEN_CELL -> {
+                requireRunning();
+                CellCoordsData d = JsonUtils.data(m, CellCoordsData.class, "x", "y");
+                List<OpenedCellData> cells = game.open(me.state, d.getX(), d.getY());
+                c.send(MessageType.CELL_RESULT, id,
+                        new CellResultData(cells, me.state.openedCount, GameBoard.SAFE));
+                broadcast(MessageType.PLAYER_PROGRESS, new ProgressUpdateData(members.stream()
+                        .map(x -> new PlayerProgressData(x.client.playerId, x.state.openedCount,
+                                x.state.openedCount * 100.0 / GameBoard.SAFE)).toList()));
+                if (me.state.openedCount == GameBoard.SAFE) finish(me, "ALL_CELLS_OPENED");
+            }
+            case PLACE_FLAG -> {
+                requireRunning();
+                FlagData f = JsonUtils.data(m, FlagData.class, "x", "y", "flagged");
+                game.flag(me.state, f);
+                c.send(MessageType.FLAG_RESULT, id, f);
+            }
+            case CHAT -> {
+                String text = JsonUtils.data(m, ChatMessageData.class, "text").getText();
+                if (text == null || text.isBlank() || text.length() > 500)
+                    throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Сообщение: 1–500 символов");
+                broadcast(MessageType.CHAT, new ChatMessageData(c.playerId, c.nickname, text));
+            }
+            default -> throw new ProtocolException(ErrorCode.INVALID_ACTION, "Пока не поддерживается");
+        }
+    }
+
+    synchronized void leave(ClientHandler c) {
+        Member gone = members.stream().filter(x -> x.client == c).findFirst().orElse(null);
+        if (gone == null || status == Status.FINISHED) return;
+        if (status == Status.WAITING) {
+            members.remove(gone);
+            if (members.isEmpty()) close(); else sendUpdate();
+        } else if (status == Status.PAUSED) {
+            timeout.cancel(false);
+            close();
+        } else {
+            status = Status.PAUSED;
+            Member other = opponent(gone);
+            other.client.send(MessageType.PLAYER_DISCONNECTED, null, new ConnectResultData(c.playerId));
+            other.client.send(MessageType.GAME_PAUSED, null, null);
+            timeout = server.timer.schedule(() -> expire(other), 30, TimeUnit.SECONDS);
+        }
+    }
+    private synchronized void expire(Member winner) {
+        if (status != Status.PAUSED) return;
+        winner.client.send(MessageType.RECONNECT_TIMEOUT, null, null);
+        finish(winner, "DISCONNECT_TIMEOUT");
+    }
+
+    private Member opponent(Member m) {
+        return members.get(members.get(0) == m ? 1 : 0);
+    }
+
+    private void finish(Member winner, String reason) {
+        broadcast(MessageType.GAME_OVER, new GameOverData(
+                winner.client.playerId, opponent(winner).client.playerId, reason));
+        close();
+    }
+
+    private void close() {
+        status = Status.FINISHED;
+        members.forEach(x -> x.client.room = null);
+        server.rooms.remove(code);
+    }
+
+    private void requireRunning() {
+        if (status == Status.PAUSED) throw new ProtocolException(ErrorCode.GAME_PAUSED, "Пауза");
+        if (status != Status.RUNNING) throw new ProtocolException(ErrorCode.GAME_NOT_RUNNING, "Матч не идёт");
+    }
+
+    private void sendUpdate() {
+        broadcast(MessageType.ROOM_UPDATE, new RoomUpdateData(code, members.stream()
+                .map(x -> new PlayerInfoData(x.client.playerId, x.client.nickname, x.ready)).toList()));
+    }
+
+    private void broadcast(MessageType type, Object data) {
+        members.forEach(x -> x.client.send(type, null, data));
+    }
+}
