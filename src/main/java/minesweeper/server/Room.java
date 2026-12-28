@@ -1,4 +1,6 @@
 package minesweeper.server;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import java.util.*;
 import java.util.concurrent.*;
 import minesweeper.game.GameBoard;
@@ -14,6 +16,7 @@ class Room {
         final GameSession.PlayerState state = new GameSession.PlayerState();
         Member(ClientHandler client) { this.client = client; }
     }
+
     private enum Status { WAITING, RUNNING, PAUSED, FINISHED }
     private final String code;
     private final Server server;
@@ -22,17 +25,17 @@ class Room {
     private GameSession game;
     private ScheduledFuture<?> timeout;
 
-    Room(String code, Server server) { this.code = code; this.server = server; }
+    Room(String code, Server server) {
+        this.code = code; this.server = server;
+    }
 
     synchronized void join(ClientHandler c) {
         if (status == Status.FINISHED) throw new ProtocolException(ErrorCode.ROOM_NOT_FOUND, "Комната закрыта");
-
         if (status != Status.WAITING) throw new ProtocolException(ErrorCode.GAME_ALREADY_STARTED, "Матч уже идёт");
-
         if (members.size() == 2) throw new ProtocolException(ErrorCode.ROOM_FULL, "Комната заполнена");
-
         members.add(new Member(c));
         c.room = this;
+        members.forEach(x -> x.ready = false);
         sendUpdate();
     }
 
@@ -58,7 +61,8 @@ class Room {
                 CellCoordsData d = JsonUtils.data(m, CellCoordsData.class, "x", "y");
                 List<OpenedCellData> cells = game.open(me.state, d.getX(), d.getY());
                 c.send(MessageType.CELL_RESULT, id,
-                        new CellResultData(cells, me.state.openedCount, GameBoard.SAFE));
+                        with(new CellResultData(cells, me.state.openedCount, GameBoard.SAFE),
+                                "stunRemainingMs", GameSession.stunRemainingMs(me.state)));
                 broadcast(MessageType.PLAYER_PROGRESS, new ProgressUpdateData(members.stream()
                         .map(x -> new PlayerProgressData(x.client.playerId, x.state.openedCount,
                                 x.state.openedCount * 100.0 / GameBoard.SAFE)).toList()));
@@ -68,7 +72,8 @@ class Room {
                 requireRunning();
                 FlagData f = JsonUtils.data(m, FlagData.class, "x", "y", "flagged");
                 game.flag(me.state, f);
-                c.send(MessageType.FLAG_RESULT, id, f);
+                c.send(MessageType.FLAG_RESULT, id,
+                        with(f, "success", true));
             }
             case CHAT -> {
                 String text = JsonUtils.data(m, ChatMessageData.class, "text").getText();
@@ -85,6 +90,7 @@ class Room {
         if (gone == null || status == Status.FINISHED) return;
         if (status == Status.WAITING) {
             members.remove(gone);
+            members.forEach(x -> x.ready = false);
             if (members.isEmpty()) close(); else sendUpdate();
         } else if (status == Status.PAUSED) {
             timeout.cancel(false);
@@ -93,10 +99,11 @@ class Room {
             status = Status.PAUSED;
             Member other = opponent(gone);
             other.client.send(MessageType.PLAYER_DISCONNECTED, null, new ConnectResultData(c.playerId));
-            other.client.send(MessageType.GAME_PAUSED, null, null);
+            other.client.send(MessageType.GAME_PAUSED, null, pauseData());
             timeout = server.timer.schedule(() -> expire(other), 30, TimeUnit.SECONDS);
         }
     }
+
     private synchronized void expire(Member winner) {
         if (status != Status.PAUSED) return;
         winner.client.send(MessageType.RECONNECT_TIMEOUT, null, null);
@@ -125,8 +132,24 @@ class Room {
     }
 
     private void sendUpdate() {
-        broadcast(MessageType.ROOM_UPDATE, new RoomUpdateData(code, members.stream()
-                .map(x -> new PlayerInfoData(x.client.playerId, x.client.nickname, x.ready)).toList()));
+        broadcast(MessageType.ROOM_UPDATE, with(new RoomUpdateData(code, members.stream()
+                .map(x -> new PlayerInfoData(x.client.playerId, x.client.nickname, x.ready)).toList()),
+                "canStart", members.size() == 2));
+    }
+
+    /** Добавляет поле из PROTOCOL.md, которого нет в DTO */
+    private static JsonObject with(Object data, String name, Object value) {
+        Gson gson = new Gson();
+        JsonObject json = gson.toJsonTree(data).getAsJsonObject();
+        json.add(name, gson.toJsonTree(value));
+        return json;
+    }
+
+    private static JsonObject pauseData() {
+        JsonObject json = new JsonObject();
+        json.addProperty("reason", "PLAYER_DISCONNECTED");
+        json.addProperty("reconnectTimeoutSeconds", 30);
+        return json;
     }
 
     private void broadcast(MessageType type, Object data) {

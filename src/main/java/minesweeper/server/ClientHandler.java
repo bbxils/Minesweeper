@@ -22,17 +22,24 @@ class ClientHandler implements Runnable {
              BufferedReader in = new BufferedReader(
                      new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
             out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+            socket.setKeepAlive(true);
             while (true) {
                 String id = null;
                 try {
-                    String line = JsonUtils.readLine(in, 8192);
+                    String line = JsonUtils.readLine(in, 16384);
                     if (line == null) break;
                     ProtocolMessage m = JsonUtils.fromJson(line);
                     id = m.getRequestId();
+                    if (m.getData().entrySet().stream().anyMatch(e -> e.getValue().isJsonNull()))
+                        throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Пустое поле в data");
                     handle(m);
                 } catch (ProtocolException e) {
                     send(MessageType.ERROR, id, new ErrorData(e.getErrorCode().name(), e.getMessage()));
                     if (e.getErrorCode() == ErrorCode.MESSAGE_TOO_LONG) break;
+                } catch (RuntimeException e) {
+                    e.printStackTrace();
+                    send(MessageType.ERROR, id,
+                            new ErrorData(ErrorCode.INTERNAL_ERROR.name(), "Внутренняя ошибка сервера"));
                 }
             }
         } catch (IOException e) {
@@ -43,6 +50,10 @@ class ClientHandler implements Runnable {
         }
     }
 
+    void disconnect() {
+        try { socket.close(); } catch (IOException ignored) { }
+    }
+
     private void handle(ProtocolMessage m) {
         if (m.getType() == MessageType.CONNECT) {
             String name = JsonUtils.data(m, ConnectData.class, "nickname").getNickname();
@@ -50,11 +61,17 @@ class ClientHandler implements Runnable {
                 throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Неверный ник или повторный CONNECT");
             nickname = name.trim();
             playerId = UUID.randomUUID().toString();
-            send(MessageType.CONNECT_RESULT, m.getRequestId(), new ConnectResultData(playerId));
+            com.google.gson.JsonObject result = new com.google.gson.JsonObject();
+            result.addProperty("success", true);
+            result.addProperty("playerId", playerId);
+            send(MessageType.CONNECT_RESULT, m.getRequestId(), result);
             return;
         }
+
         if (playerId == null) throw new ProtocolException(ErrorCode.NOT_CONNECTED, "Сначала CONNECT");
+
         boolean create = m.getType() == MessageType.CREATE_ROOM;
+
         if (create || m.getType() == MessageType.JOIN_ROOM) {
             if (room != null) throw new ProtocolException(ErrorCode.ALREADY_IN_ROOM, "Вы уже в комнате");
             String code = create ? server.rooms.create(server)

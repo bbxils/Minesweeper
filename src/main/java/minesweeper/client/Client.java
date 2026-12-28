@@ -9,6 +9,7 @@ public class Client implements Closeable {
     private final Socket socket = new Socket();
     private BufferedWriter out;
     private int nextId;
+    private volatile boolean closing;
 
     /** Блокирующий вызов: не запускать в EDT */
     public void connect(String host, int port, MessageListener listener) throws IOException {
@@ -19,12 +20,17 @@ public class Client implements Closeable {
         Thread reader = new Thread(() -> {
             try {
                 String line;
-                while ((line = JsonUtils.readLine(in, 65536)) != null)
-                    listener.onMessage(JsonUtils.fromJson(line));
+                while ((line = JsonUtils.readLine(in, 16384)) != null) {
+                    try {
+                        listener.onMessage(JsonUtils.fromJson(line));
+                    } catch (RuntimeException e) {
+                        System.err.println("Не удалось обработать сообщение: " + e.getMessage());
+                    }
+                }
             } catch (IOException | RuntimeException e) {
-                System.err.println("Ошибка чтения: " + e.getMessage());
+                if (!closing) System.err.println("Ошибка чтения: " + e.getMessage());
             } finally {
-                listener.onDisconnected();
+                if (!closing) listener.onDisconnected();
             }
         }, "server-reader");
         reader.setDaemon(true);
@@ -38,5 +44,8 @@ public class Client implements Closeable {
         return id;
     }
     @Override
-    public void close() throws IOException { socket.close(); }
+    public void close() throws IOException {
+        closing = true;
+        socket.close();
+    }
 }

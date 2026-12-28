@@ -7,7 +7,6 @@ class RoomManager {
     private static final String ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private final Map<String, Room> rooms = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
-
     String create(Server server) {
         while (true) {
             StringBuilder b = new StringBuilder();
@@ -16,12 +15,6 @@ class RoomManager {
             if (rooms.putIfAbsent(code, new Room(code, server)) == null) return code;
         }
     }
-
-    Room find(String code) {
-        return code == null ? null : rooms.get(code.trim().toUpperCase());
-    }
-
-    void remove(String code) {
-        rooms.remove(code);
-    }
+    Room find(String code) { return code == null ? null : rooms.get(code.trim().toUpperCase()); }
+    void remove(String code) { rooms.remove(code); }
 }

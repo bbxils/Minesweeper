@@ -14,10 +14,22 @@ class GameSession {
         long stunnedUntil = System.nanoTime();
     }
 
-    private final GameBoard board = new GameBoard(new SecureRandom());
+    private final GameBoard board;
+
+    GameSession() {
+        this(new GameBoard(new SecureRandom()));
+    }
+
+    GameSession(GameBoard board) {
+        this.board = board;
+    }
 
     private void check(int x, int y) {
         if (!GameBoard.inside(x, y)) throw new ProtocolException(ErrorCode.OUT_OF_BOUNDS, "Вне поля");
+    }
+
+    static long stunRemainingMs(PlayerState p) {
+        return Math.max(0, (p.stunnedUntil - System.nanoTime()) / 1_000_000);
     }
 
     List<OpenedCellData> open(PlayerState p, int x, int y) {
