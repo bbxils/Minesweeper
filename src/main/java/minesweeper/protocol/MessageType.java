@@ -7,6 +7,8 @@ public enum MessageType {
     CREATE_ROOM,
     ROOM_CREATED,
     JOIN_ROOM,
+    LEAVE_ROOM,
+    RECONNECT,
     READY,
     ROOM_UPDATE,
     GAME_START,
@@ -30,5 +32,6 @@ public enum MessageType {
 
     GAME_OVER,
     ERROR,
-    CHAT
+    CHAT,
+    PING
 }
