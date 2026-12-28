@@ -20,6 +20,10 @@ public enum ErrorCode {
     GAME_PAUSED,
     OUT_OF_BOUNDS,
     INVALID_ACTION,
+    CELL_ALREADY_OPEN,
+    INVALID_TARGET,
+    NO_EFFECT_TO_COUNTER,
+    INVALID_TOKEN,
 
     // Зависят от правил способностей, которые ещё не утверждены
     PLAYER_STUNNED,
