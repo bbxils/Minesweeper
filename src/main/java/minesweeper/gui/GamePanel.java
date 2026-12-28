@@ -11,6 +11,7 @@ import java.awt.GridLayout;
 
 public class GamePanel extends JPanel {
     private static final int MAX_CHARGES = 3;
+    private static final Color WARNING = new Color(0xFFA726);
 
     private final BoardPanel board = new BoardPanel(16, 16);
     private final ProgressPanel myProgress = new ProgressPanel(Theme.ACCENT);
@@ -22,9 +23,12 @@ public class GamePanel extends JPanel {
     private final JLabel connectionLabel = new JLabel();
     private final JLabel bannerLabel = new JLabel(" ", JLabel.CENTER);
     private final Timer reconnectTimer;
+    private final Timer stunTimer;
 
+    private boolean paused;
     private String pauseText = "";
     private int reconnectLeft = -1;
+    private int stunLeft;
 
     public GamePanel(GameActions actions) {
         setBackground(Theme.BACKGROUND);
@@ -50,6 +54,7 @@ public class GamePanel extends JPanel {
         });
 
         reconnectTimer = new Timer(1000, e -> tickReconnect());
+        stunTimer = new Timer(1000, e -> tickStun());
         setConnectionStatus(true, "Подключено");
     }
 
@@ -64,7 +69,6 @@ public class GamePanel extends JPanel {
         top.add(bars, BorderLayout.NORTH);
 
         bannerLabel.setOpaque(true);
-        bannerLabel.setBackground(new Color(0xFFA726));
         bannerLabel.setForeground(Theme.BACKGROUND);
         bannerLabel.setFont(Theme.HEADER);
         bannerLabel.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
@@ -93,8 +97,6 @@ public class GamePanel extends JPanel {
         return side;
     }
 
-    // публичный API: вызывается по данным от сервера
-
     public void startGame(int rows, int columns, int safeCellCount,
                           String myNickname, String opponentNickname) {
         board.resetBoard(rows, columns);
@@ -102,12 +104,21 @@ public class GamePanel extends JPanel {
         opponentProgress.reset(opponentNickname, safeCellCount);
         setCharges(0);
         chat.clear();
+        stunTimer.stop();
+        stunLeft = 0;
         setPaused(false, null);
         setConnectionStatus(true, "Подключено");
     }
 
     public void showOpenedCell(int x, int y, int adjacentMines) {
         board.showOpenedCell(x, y, adjacentMines);
+    }
+
+    public void showMineHit(int x, int y, int seconds) {
+        board.showMine(x, y);
+        stunLeft = seconds;
+        stunTimer.restart();
+        refreshState();
     }
 
     public void setFlag(int x, int y, boolean flagged) {
@@ -131,17 +142,14 @@ public class GamePanel extends JPanel {
     public void setPaused(boolean paused, String message) {
         reconnectTimer.stop();
         reconnectLeft = -1;
+        this.paused = paused;
         pauseText = message == null ? "" : message;
-        bannerLabel.setText(pauseText);
-        bannerLabel.setVisible(paused);
-        board.setDimmed(paused);
-        board.setInputEnabled(!paused);
+        refreshState();
     }
 
-    /** Показывает в баннере паузы обратный отсчёт. Истинное время считает сервер. */
     public void startReconnectCountdown(int seconds) {
         reconnectLeft = seconds;
-        updateBanner();
+        refreshState();
         reconnectTimer.restart();
     }
 
@@ -160,12 +168,33 @@ public class GamePanel extends JPanel {
             reconnectLeft = 0;
             reconnectTimer.stop();
         }
-        updateBanner();
+        refreshState();
     }
 
-    private void updateBanner() {
-        bannerLabel.setText(reconnectLeft >= 0
-                ? pauseText + " Осталось: " + reconnectLeft + " с"
-                : pauseText);
+    private void tickStun() {
+        stunLeft--;
+        if (stunLeft <= 0) {
+            stunLeft = 0;
+            stunTimer.stop();
+        }
+        refreshState();
+    }
+
+    private void refreshState() {
+        board.setInputEnabled(!paused && stunLeft == 0);
+        board.setDimmed(paused);
+        if (paused) {
+            bannerLabel.setBackground(WARNING);
+            bannerLabel.setText(reconnectLeft >= 0
+                    ? pauseText + " Осталось: " + reconnectLeft + " с"
+                    : pauseText);
+            bannerLabel.setVisible(true);
+        } else if (stunLeft > 0) {
+            bannerLabel.setBackground(Theme.DANGER);
+            bannerLabel.setText("Мина! Вы оглушены: " + stunLeft + " с");
+            bannerLabel.setVisible(true);
+        } else {
+            bannerLabel.setVisible(false);
+        }
     }
 }

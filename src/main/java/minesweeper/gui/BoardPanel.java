@@ -24,6 +24,7 @@ public class BoardPanel extends JPanel {
     private static final Color CELL_CLOSED = new Color(0x3A3E50);
     private static final Color CELL_CLOSED_HOVER = new Color(0x4A4F66);
     private static final Color CELL_OPEN = new Color(0x23252E);
+    private static final Color CELL_MINE = new Color(0x7A2E32);
     private static final Color[] NUMBER_COLORS = {
             null,
             new Color(0x4FC3F7),
@@ -42,6 +43,7 @@ public class BoardPanel extends JPanel {
     private boolean[][] flagged;
     private int[][] adjacent;
     private long[][] openedAt;
+    private boolean[][] mineHit;
 
     private int cellSize;
     private int offsetX;
@@ -119,6 +121,15 @@ public class BoardPanel extends JPanel {
         flagged = new boolean[rows][columns];
         adjacent = new int[rows][columns];
         openedAt = new long[rows][columns];
+        mineHit = new boolean[rows][columns];
+        repaint();
+    }
+
+    public void showMine(int x, int y) {
+        if (!isInside(x, y)) {
+            return;
+        }
+        mineHit[y][x] = true;
         repaint();
     }
 
@@ -229,12 +240,29 @@ public class BoardPanel extends JPanel {
             }
         } else {
             boolean hover = inputEnabled && x == hoverX && y == hoverY;
-            g2.setColor(hover ? CELL_CLOSED_HOVER : CELL_CLOSED);
+            g2.setColor(mineHit[y][x] ? CELL_MINE : (hover ? CELL_CLOSED_HOVER : CELL_CLOSED));
             g2.fillRoundRect(px, py, size, size, arc, arc);
-            if (flagged[y][x]) {
+            if (mineHit[y][x]) {
+                drawMine(g2, px, py, size);
+            } else if (flagged[y][x]) {
                 drawFlag(g2, px, py, size);
             }
         }
+    }
+
+    private void drawMine(Graphics2D g2, int px, int py, int size) {
+        int cx = px + size / 2;
+        int cy = py + size / 2;
+        int r = size / 5;
+        g2.setColor(Theme.TEXT);
+        g2.setStroke(new BasicStroke(Math.max(2f, size / 14f)));
+        for (int i = 0; i < 4; i++) {
+            double a = Math.PI / 4 * i;
+            int dx = (int) (Math.cos(a) * r * 1.8);
+            int dy = (int) (Math.sin(a) * r * 1.8);
+            g2.drawLine(cx - dx, cy - dy, cx + dx, cy + dy);
+        }
+        g2.fillOval(cx - r, cy - r, r * 2, r * 2);
     }
 
     private void drawCentered(Graphics2D g2, String text, int px, int py, int size) {
