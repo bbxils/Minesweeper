@@ -12,6 +12,7 @@ public class GameBoard {
         Collections.shuffle(cells, random);
         for (int i = 0; i < MINES; i++) mines[cells.get(i)] = true;
     }
+
     public static boolean inside(int x, int y) {
         return x >= 0 && y >= 0 && x < SIZE && y < SIZE;
     }

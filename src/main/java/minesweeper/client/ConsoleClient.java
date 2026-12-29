@@ -20,19 +20,33 @@ public class ConsoleClient {
                 try {
                     switch (p[0]) {
                         case "create" -> client.send(MessageType.CREATE_ROOM, null);
+
                         case "join" -> client.send(MessageType.JOIN_ROOM, new RoomCodeData(rest));
+
+                        case "use" -> {
+                            String[] a = rest.split(" ");
+                            AreaData target = a.length > 2
+                                    ? new AreaData(Integer.parseInt(a[1]), Integer.parseInt(a[2]), 0, 0) : null;
+                            client.send(MessageType.USE_ABILITY,
+                                    new AbilityRequestData(AbilityType.valueOf(a[0]), target));
+                        }
+
                         case "ready" -> client.send(MessageType.READY, new ReadyData(true));
+
                         case "open", "flag" -> {
                             String[] c = rest.split(" ");
                             int x = Integer.parseInt(c[0]), y = Integer.parseInt(c[1]);
                             if (p[0].equals("open")) client.send(MessageType.OPEN_CELL, new CellCoordsData(x, y));
                             else client.send(MessageType.PLACE_FLAG, new FlagData(x, y, true));
                         }
+
                         case "chat" -> client.send(MessageType.CHAT, new ChatMessageData(null, null, rest));
+
                         case "exit" -> { return; }
+
                         default -> System.out.println("Неизвестная команда");
                     }
-                } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
+                } catch (IllegalArgumentException | ArrayIndexOutOfBoundsException e) {
                     System.out.println("Нужно: " + p[0] + " x y");
                 }
             }

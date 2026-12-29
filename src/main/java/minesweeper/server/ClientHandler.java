@@ -84,6 +84,7 @@ class ClientHandler implements Runnable {
             target.reconnect(this, sent, m.getRequestId());
             return;
         }
+
         if (playerId == null) throw new ProtocolException(ErrorCode.NOT_CONNECTED, "Сначала CONNECT");
         boolean create = m.getType() == MessageType.CREATE_ROOM;
 
@@ -97,6 +98,7 @@ class ClientHandler implements Runnable {
             target.join(this);
             return;
         }
+
         Room r = room;
         if (r == null) throw new ProtocolException(ErrorCode.NOT_IN_ROOM, "Вы не в комнате");
         r.handle(this, m);
