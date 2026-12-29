@@ -129,4 +129,9 @@ public class LobbyPanel extends JPanel {
         setRoomCode("----");
         setPlayers(List.of());
     }
+
+    public void setMyReady(boolean value) {
+        ready = value;
+        readyButton.setText(ready ? "Не готов" : "Готов");
+    }
 }
