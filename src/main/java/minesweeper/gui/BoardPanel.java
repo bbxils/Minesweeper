@@ -15,6 +15,7 @@ import java.awt.Polygon;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.List;
 
 public class BoardPanel extends JPanel {
     private static final int PADDING = 12;
@@ -54,7 +55,11 @@ public class BoardPanel extends JPanel {
     private BoardListener listener;
     private boolean inputEnabled = true;
     private boolean dimmed;
+    private int targetSize;
+    private TargetListener targetListener;
     private final Timer animationTimer;
+
+    private List<VisualEffect> effects = List.of();
 
     public BoardPanel(int rows, int columns) {
         setBackground(Theme.BACKGROUND);
@@ -114,6 +119,57 @@ public class BoardPanel extends JPanel {
         repaint();
     }
 
+    public void startTargeting(int size, TargetListener listener) {
+        targetSize = size;
+        targetListener = listener;
+        repaint();
+    }
+
+    public void cancelTargeting() {
+        if (targetListener == null) {
+            return;
+        }
+        TargetListener cancelled = targetListener;
+        targetListener = null;
+        cancelled.onTargetingCancelled();
+        repaint();
+    }
+
+    // Область вокруг курсора, не выходящая за края поля
+    private Point targetCorner(int cellX, int cellY) {
+        int x = Math.max(0, Math.min(cellX - targetSize / 2, columns - targetSize));
+        int y = Math.max(0, Math.min(cellY - targetSize / 2, rows - targetSize));
+        return new Point(x, y);
+    }
+
+    private void handleTargetPress(MouseEvent e) {
+        if (SwingUtilities.isRightMouseButton(e)) {
+            cancelTargeting();
+            return;
+        }
+        Point cell = cellAt(e.getX(), e.getY());
+        if (cell == null || !SwingUtilities.isLeftMouseButton(e)) {
+            return;
+        }
+        Point corner = targetCorner(cell.x, cell.y);
+        TargetListener selected = targetListener;
+        targetListener = null;
+        repaint();
+        selected.onAreaSelected(corner.x, corner.y);
+    }
+
+    private void drawTarget(Graphics2D g2) {
+        Point corner = targetCorner(hoverX, hoverY);
+        int px = offsetX + corner.x * cellSize;
+        int py = offsetY + corner.y * cellSize;
+        int side = targetSize * cellSize;
+        g2.setColor(new Color(0x4F, 0xC3, 0xF7, 60));
+        g2.fillRoundRect(px, py, side, side, 12, 12);
+        g2.setColor(Theme.ACCENT);
+        g2.setStroke(new BasicStroke(3f));
+        g2.drawRoundRect(px, py, side, side, 12, 12);
+    }
+
     public void resetBoard(int rows, int columns) {
         this.rows = rows;
         this.columns = columns;
@@ -158,11 +214,18 @@ public class BoardPanel extends JPanel {
     // Ввод
 
     private void handlePress(MouseEvent e) {
+        if (targetListener != null) {
+            handleTargetPress(e);
+            return;
+        }
         if (!inputEnabled || listener == null) {
             return;
         }
         Point cell = cellAt(e.getX(), e.getY());
         if (cell == null || opened[cell.y][cell.x]) {
+            return;
+        }
+        if (isRestricted(cell.x, cell.y, SwingUtilities.isRightMouseButton(e))) {
             return;
         }
         if (SwingUtilities.isRightMouseButton(e)) {
@@ -218,6 +281,10 @@ public class BoardPanel extends JPanel {
                 int py = offsetY + y * cellSize + GAP / 2;
                 drawCell(g2, x, y, px, py, size, arc, now);
             }
+        }
+        EffectPainter.paint(g2, effects, offsetX, offsetY, cellSize, columns, rows);
+        if (targetListener != null && hoverX >= 0) {
+            drawTarget(g2);
         }
         if (dimmed) {
             g2.setColor(new Color(0, 0, 0, 140));
@@ -303,6 +370,25 @@ public class BoardPanel extends JPanel {
                 if (opened[y][x] && now - openedAt[y][x] < FADE_MS) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    public void setEffects(List<VisualEffect> effects) {
+        this.effects = effects;
+        repaint();
+    }
+
+    // Удобство для игрока; настоящую проверку делает сервер
+    private boolean isRestricted(int x, int y, boolean flag) {
+        for (VisualEffect e : effects) {
+            if (e.area == null || (flag && e.type.name().equals("FREEZE"))) {
+                continue;
+            }
+            if (x >= e.area.getX() && x < e.area.getX() + e.area.getWidth()
+                    && y >= e.area.getY() && y < e.area.getY() + e.area.getHeight()) {
+                return true;
             }
         }
         return false;

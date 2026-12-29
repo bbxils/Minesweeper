@@ -1,5 +1,8 @@
 package minesweeper.gui;
 
+import minesweeper.protocol.dto.AbilityType;
+import minesweeper.protocol.dto.AreaData;
+
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
@@ -27,6 +30,8 @@ public class GameDemo implements GameActions {
     private int streak;
     private int charges;
     private boolean connected = true;
+
+    private String lastEffectId = "";
 
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> new GameDemo().start());
@@ -57,6 +62,27 @@ public class GameDemo implements GameActions {
             opponentOpened = Math.min(SAFE, opponentOpened + 1 + random.nextInt(4));
             panel.setOpponentProgress(opponentOpened);
         }).start();
+    }
+
+    @Override
+    public void onUseAbility(AbilityType type, AreaData target) {
+        charges -= AbilityInfo.valueOf(type.name()).cost;
+        panel.setCharges(charges);
+        int seconds = switch (type) {
+            case FOG, FREEZE -> 5;
+            case STUN -> 3;
+            case BLOCK -> 2;
+            case COUNTER -> 0;
+        };
+        if (type == AbilityType.COUNTER) {
+            panel.removeEffect(lastEffectId);
+            return;
+        }
+        String id = "demo-" + type;
+        if (type != AbilityType.STUN) {
+            lastEffectId = id;
+        }
+        panel.addEffect(id, type, true, target, seconds);
     }
 
     private JPanel buildTestButtons() {
