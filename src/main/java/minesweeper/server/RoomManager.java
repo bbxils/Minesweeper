@@ -16,5 +16,8 @@ class RoomManager {
         }
     }
     Room find(String code) { return code == null ? null : rooms.get(code.trim().toUpperCase()); }
+    Room findByToken(String token) {
+        return rooms.values().stream().filter(r -> r.hasToken(token)).findFirst().orElse(null);
+    }
     void remove(String code) { rooms.remove(code); }
 }

@@ -11,8 +11,8 @@ public class ConsoleClient {
                 public void onMessage(ProtocolMessage m) { System.out.println(m); }
                 public void onDisconnected() { System.out.println("Отключено"); }
             });
-
-            client.send(MessageType.CONNECT, new ConnectData(args.length > 1 ? args[1] : "player"));
+            if (args.length > 2) client.send(MessageType.RECONNECT, new ReconnectData(args[2]));
+            else client.send(MessageType.CONNECT, new ConnectData(args.length > 1 ? args[1] : "player"));
 
             while (in.hasNextLine()) {
                 String[] p = in.nextLine().trim().split(" ", 2);

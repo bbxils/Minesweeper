@@ -12,6 +12,7 @@ class GameSession {
         final boolean[][] flags = new boolean[GameBoard.SIZE][GameBoard.SIZE];
         int openedCount;
         long stunnedUntil = System.nanoTime();
+        long frozenStunMs;
     }
 
     private final GameBoard board;
@@ -32,6 +33,24 @@ class GameSession {
         return Math.max(0, (p.stunnedUntil - System.nanoTime()) / 1_000_000);
     }
 
+    /** Все уже открытые клетки игрока, для восстановления после переподключения */
+    List<OpenedCellData> openedCells(PlayerState p) {
+        List<OpenedCellData> result = new ArrayList<>();
+        for (int y = 0; y < GameBoard.SIZE; y++)
+            for (int x = 0; x < GameBoard.SIZE; x++)
+                if (p.opened[y][x])
+                    result.add(new OpenedCellData(x, y, CellOutcome.SAFE, board.adjacentMines(x, y)));
+        return result;
+    }
+
+
+    static void pause(PlayerState p) {
+        p.frozenStunMs = stunRemainingMs(p);
+    }
+
+    static void resume(PlayerState p) {
+        p.stunnedUntil = System.nanoTime() + p.frozenStunMs * 1_000_000;
+    }
     List<OpenedCellData> open(PlayerState p, int x, int y) {
         check(x, y);
         if (System.nanoTime() - p.stunnedUntil < 0)
@@ -47,6 +66,7 @@ class GameSession {
         Deque<int[]> queue = new ArrayDeque<>();
         queue.add(new int[]{x, y});
         p.opened[y][x] = true;
+
         while (!queue.isEmpty()) {
             int[] c = queue.remove();
             int around = board.adjacentMines(c[0], c[1]);
@@ -59,9 +79,9 @@ class GameSession {
                     queue.add(n);
                 }
         }
+
         return result;
     }
-
     void flag(PlayerState p, FlagData f) {
         check(f.getX(), f.getY());
         if (p.opened[f.getY()][f.getX()])

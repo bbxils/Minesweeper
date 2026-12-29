@@ -12,7 +12,7 @@ class ClientHandler implements Runnable {
     private final Server server;
     private BufferedWriter out;
     volatile Room room;
-    String playerId, nickname;
+    String playerId, nickname, token;
 
     ClientHandler(Socket socket, Server server) { this.socket = socket; this.server = server; }
 
@@ -50,6 +50,14 @@ class ClientHandler implements Runnable {
         }
     }
 
+    void sendConnected(String requestId) {
+        com.google.gson.JsonObject result = new com.google.gson.JsonObject();
+        result.addProperty("success", true);
+        result.addProperty("playerId", playerId);
+        result.addProperty("sessionToken", token);
+        send(MessageType.CONNECT_RESULT, requestId, result);
+    }
+
     void disconnect() {
         try { socket.close(); } catch (IOException ignored) { }
     }
@@ -61,15 +69,22 @@ class ClientHandler implements Runnable {
                 throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Неверный ник или повторный CONNECT");
             nickname = name.trim();
             playerId = UUID.randomUUID().toString();
-            com.google.gson.JsonObject result = new com.google.gson.JsonObject();
-            result.addProperty("success", true);
-            result.addProperty("playerId", playerId);
-            send(MessageType.CONNECT_RESULT, m.getRequestId(), result);
+            token = UUID.randomUUID().toString();
+            sendConnected(m.getRequestId());
             return;
         }
 
+        if (m.getType() == MessageType.RECONNECT) {
+            if (playerId != null)
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "RECONNECT заменяет CONNECT");
+            String sent = JsonUtils.data(m, ReconnectData.class, "sessionToken").getSessionToken();
+            Room target = server.rooms.findByToken(sent);
+            if (target == null)
+                throw new ProtocolException(ErrorCode.INVALID_TOKEN, "Матч для переподключения не найден");
+            target.reconnect(this, sent, m.getRequestId());
+            return;
+        }
         if (playerId == null) throw new ProtocolException(ErrorCode.NOT_CONNECTED, "Сначала CONNECT");
-
         boolean create = m.getType() == MessageType.CREATE_ROOM;
 
         if (create || m.getType() == MessageType.JOIN_ROOM) {

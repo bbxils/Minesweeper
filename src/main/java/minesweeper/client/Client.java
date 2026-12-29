@@ -36,6 +36,7 @@ public class Client implements Closeable {
         reader.setDaemon(true);
         reader.start();
     }
+
     public synchronized String send(MessageType type, Object data) throws IOException {
         String id = String.valueOf(++nextId);
         out.write(JsonUtils.toJson(JsonUtils.message(type, id, data)));
@@ -43,6 +44,7 @@ public class Client implements Closeable {
         out.flush();
         return id;
     }
+
     @Override
     public void close() throws IOException {
         closing = true;

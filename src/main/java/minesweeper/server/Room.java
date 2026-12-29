@@ -11,7 +11,7 @@ import minesweeper.util.JsonUtils;
 /** Комната на двух игроков. synchronized: действия идут по очереди. */
 class Room {
     private static class Member {
-        final ClientHandler client;
+        ClientHandler client;
         boolean ready;
         final GameSession.PlayerState state = new GameSession.PlayerState();
         Member(ClientHandler client) { this.client = client; }
@@ -24,6 +24,7 @@ class Room {
     private Status status = Status.WAITING;
     private GameSession game;
     private ScheduledFuture<?> timeout;
+    private ClientHandler disconnected;
 
     Room(String code, Server server) {
         this.code = code; this.server = server;
@@ -63,9 +64,7 @@ class Room {
                 c.send(MessageType.CELL_RESULT, id,
                         with(new CellResultData(cells, me.state.openedCount, GameBoard.SAFE),
                                 "stunRemainingMs", GameSession.stunRemainingMs(me.state)));
-                broadcast(MessageType.PLAYER_PROGRESS, new ProgressUpdateData(members.stream()
-                        .map(x -> new PlayerProgressData(x.client.playerId, x.state.openedCount,
-                                x.state.openedCount * 100.0 / GameBoard.SAFE)).toList()));
+                sendProgress();
                 if (me.state.openedCount == GameBoard.SAFE) finish(me, "ALL_CELLS_OPENED");
             }
             case PLACE_FLAG -> {
@@ -74,6 +73,12 @@ class Room {
                 game.flag(me.state, f);
                 c.send(MessageType.FLAG_RESULT, id,
                         with(f, "success", true));
+            }
+            case LEAVE_ROOM -> {
+                if (status != Status.WAITING)
+                    throw new ProtocolException(ErrorCode.INVALID_ACTION, "Выйти можно только из лобби");
+                leave(c);
+                c.room = null;
             }
             case CHAT -> {
                 String text = JsonUtils.data(m, ChatMessageData.class, "text").getText();
@@ -97,11 +102,68 @@ class Room {
             close();
         } else {
             status = Status.PAUSED;
+            members.forEach(x -> GameSession.pause(x.state));
             Member other = opponent(gone);
+            disconnected = c;
             other.client.send(MessageType.PLAYER_DISCONNECTED, null, new ConnectResultData(c.playerId));
             other.client.send(MessageType.GAME_PAUSED, null, pauseData());
             timeout = server.timer.schedule(() -> expire(other), 30, TimeUnit.SECONDS);
         }
+    }
+    synchronized boolean hasToken(String token) {
+        return members.stream().anyMatch(x -> x.client.token.equals(token));
+    }
+
+    synchronized void reconnect(ClientHandler c, String token, String requestId) {
+        Member me = members.stream().filter(x -> x.client.token.equals(token)).findFirst().orElse(null);
+        if (me == null || (status != Status.RUNNING && status != Status.PAUSED))
+            throw new ProtocolException(ErrorCode.INVALID_TOKEN, "Матч для переподключения не найден");
+        ClientHandler old = me.client;
+        // вернулся не тот, кого ждём: соперник всё ещё отключён
+        boolean stillPaused = status == Status.PAUSED && old != disconnected;
+        c.playerId = old.playerId;
+        c.nickname = old.nickname;
+        c.token = token;
+        c.room = this;
+        me.client = c;
+        old.room = null;
+        old.disconnect(); // если сервер ещё не заметил обрыв старого соединения
+
+        c.sendConnected(requestId);
+        sendUpdate();
+        c.send(MessageType.GAME_START, null, new GameStartData(
+                GameBoard.SIZE, GameBoard.SIZE, GameBoard.MINES, GameBoard.SAFE));
+        List<OpenedCellData> cells = game.openedCells(me.state);
+        long stun = status == Status.PAUSED ? me.state.frozenStunMs : GameSession.stunRemainingMs(me.state);
+        int i = 0;
+        do { // порциями, чтобы строка не превысила лимит клиента
+            c.send(MessageType.CELL_RESULT, null, with(new CellResultData(
+                    cells.subList(i, Math.min(i + 60, cells.size())), me.state.openedCount, GameBoard.SAFE),
+                    "stunRemainingMs", stun));
+            i += 60;
+        } while (i < cells.size());
+        for (int y = 0; y < GameBoard.SIZE; y++)
+            for (int x = 0; x < GameBoard.SIZE; x++)
+                if (me.state.flags[y][x])
+                    c.send(MessageType.FLAG_RESULT, null, with(new FlagData(x, y, true), "success", true));
+        sendProgress();
+
+        if (stillPaused) {
+            c.send(MessageType.GAME_PAUSED, null, pauseData());
+        } else if (status == Status.PAUSED) {
+            timeout.cancel(false);
+            status = Status.RUNNING;
+            disconnected = null;
+            members.forEach(x -> GameSession.resume(x.state));
+            broadcast(MessageType.PLAYER_RECONNECTED, new PlayerIdData(c.playerId));
+            broadcast(MessageType.GAME_RESUMED, new GameResumedData(0));
+        }
+    }
+
+    private void sendProgress() {
+        broadcast(MessageType.PLAYER_PROGRESS, new ProgressUpdateData(members.stream()
+                .map(x -> new PlayerProgressData(x.client.playerId, x.state.openedCount,
+                        x.state.openedCount * 100.0 / GameBoard.SAFE)).toList()));
     }
 
     private synchronized void expire(Member winner) {
