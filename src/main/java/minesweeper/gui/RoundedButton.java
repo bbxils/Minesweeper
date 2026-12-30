@@ -47,8 +47,9 @@ public class RoundedButton extends JButton {
     protected void paintComponent(Graphics g) {
         Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        Color color = !isEnabled() ? Theme.PANEL_LIGHT : (hover ? hoverColor : baseColor);
-        g2.setColor(color);
+        Color color = !isEnabled() ? Theme.PANEL_LIGHT
+                : isSelected() ? Theme.SUCCESS
+                : hover ? hoverColor : baseColor;        g2.setColor(color);
         g2.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
         g2.dispose();
         super.paintComponent(g);
