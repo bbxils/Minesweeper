@@ -34,7 +34,8 @@ public class ChatPanel extends JPanel {
 
         Theme.styleField(input);
         RoundedButton sendButton = new RoundedButton("Отправить", Theme.ACCENT, Theme.ACCENT_HOVER);
-        sendButton.setPreferredSize(new Dimension(110, 36));
+        sendButton.setMargin(new java.awt.Insets(0, 0, 0, 0));
+        sendButton.setPreferredSize(new Dimension(130, 36));
 
         JPanel bottom = new JPanel(new BorderLayout(8, 0));
         bottom.setOpaque(false);
