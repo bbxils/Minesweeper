@@ -9,7 +9,6 @@ import minesweeper.protocol.dto.*;
 
 /** Правила матча. Вызывается только из synchronized-методов Room. */
 class GameSession {
-
     static class PlayerState {
         final boolean[][] opened = new boolean[GameBoard.SIZE][GameBoard.SIZE];
         final boolean[][] flags = new boolean[GameBoard.SIZE][GameBoard.SIZE];
@@ -17,9 +16,9 @@ class GameSession {
         long stunnedUntil = System.nanoTime();
         long frozenStunMs;
         int streak, charges;
+        final boolean[][] minesHit = new boolean[GameBoard.SIZE][GameBoard.SIZE];
         final List<Effect> effects = new ArrayList<>(); // в порядке применения
     }
-
     static class Effect {
         final String id = UUID.randomUUID().toString();
         final AbilityType type;
@@ -34,19 +33,9 @@ class GameSession {
             this.area = area;
             endsAt = System.nanoTime() + GameRules.seconds(type) * 1_000_000_000L;
         }
-
-        long remainingNanos() {
-            return frozen >= 0 ? frozen : Math.max(0, endsAt - System.nanoTime());
-        }
-
-        void pause() {
-            frozen = remainingNanos(); task.cancel(false);
-        }
-
-        void resume() {
-            endsAt = System.nanoTime() + frozen; frozen = -1;
-        }
-
+        long remainingNanos() { return frozen >= 0 ? frozen : Math.max(0, endsAt - System.nanoTime()); }
+        void pause() { frozen = remainingNanos(); task.cancel(false); }
+        void resume() { endsAt = System.nanoTime() + frozen; frozen = -1; }
         private boolean covers(int x, int y) {
             return area != null && x >= area.getX() && x < area.getX() + area.getWidth()
                     && y >= area.getY() && y < area.getY() + area.getHeight();
@@ -99,23 +88,14 @@ class GameSession {
     }
 
     private final GameBoard board;
-
-    GameSession() {
-        this(new GameBoard(new SecureRandom()));
-    }
-
-    GameSession(GameBoard board) {
-        this.board = board;
-    }
-
+    GameSession() { this(new GameBoard(new SecureRandom())); }
+    GameSession(GameBoard board) { this.board = board; }
     private void check(int x, int y) {
         if (!GameBoard.inside(x, y)) throw new ProtocolException(ErrorCode.OUT_OF_BOUNDS, "Вне поля");
     }
-
     static long stunRemainingMs(PlayerState p) {
         return Math.max(0, (p.stunnedUntil - System.nanoTime()) / 1_000_000);
     }
-
     /** Все уже открытые клетки игрока, для восстановления после переподключения */
     List<OpenedCellData> openedCells(PlayerState p) {
         List<OpenedCellData> result = new ArrayList<>();
@@ -123,17 +103,12 @@ class GameSession {
             for (int x = 0; x < GameBoard.SIZE; x++)
                 if (p.opened[y][x])
                     result.add(new OpenedCellData(x, y, CellOutcome.SAFE, board.adjacentMines(x, y)));
+                else if (p.minesHit[y][x])
+                    result.add(new OpenedCellData(x, y, CellOutcome.MINE, null));
         return result;
     }
-
-    static void pause(PlayerState p) {
-        p.frozenStunMs = stunRemainingMs(p);
-    }
-
-    static void resume(PlayerState p) {
-        p.stunnedUntil = System.nanoTime() + p.frozenStunMs * 1_000_000;
-    }
-
+    static void pause(PlayerState p) { p.frozenStunMs = stunRemainingMs(p); }
+    static void resume(PlayerState p) { p.stunnedUntil = System.nanoTime() + p.frozenStunMs * 1_000_000; }
     List<OpenedCellData> open(PlayerState p, int x, int y) {
         check(x, y);
         requireNoStunEffect(p);
@@ -147,6 +122,7 @@ class GameSession {
         if (board.isMine(x, y)) {
             p.stunnedUntil = System.nanoTime() + GameRules.MINE_STUN_SECONDS * 1_000_000_000L;
             p.streak = 0;
+            p.minesHit[y][x] = true;
             result.add(new OpenedCellData(x, y, CellOutcome.MINE, null));
             return result;
         }
@@ -166,14 +142,12 @@ class GameSession {
                     queue.add(n);
                 }
         }
-
         if (++p.streak == GameRules.STREAK_FOR_CHARGE) {
             p.streak = 0;
             p.charges = Math.min(p.charges + 1, GameRules.MAX_CHARGES);
         }
         return result;
     }
-
     void flag(PlayerState p, FlagData f) {
         check(f.getX(), f.getY());
         requireNoStunEffect(p);

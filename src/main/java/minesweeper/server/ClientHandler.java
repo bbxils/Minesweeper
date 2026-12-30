@@ -2,7 +2,8 @@ package minesweeper.server;
 import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.UUID;
+import java.util.*;
+import java.util.concurrent.*;
 import minesweeper.protocol.*;
 import minesweeper.protocol.dto.*;
 import minesweeper.util.JsonUtils;
@@ -10,9 +11,14 @@ import minesweeper.util.JsonUtils;
 class ClientHandler implements Runnable {
     private final Socket socket;
     private final Server server;
-    private BufferedWriter out;
+    private Thread writer;
+    private final BlockingQueue<String> outbox = new LinkedBlockingQueue<>(2000);
+    private final Set<String> seenIds = new LinkedHashSet<>();
+    private long windowStart;
+    private int windowCount;
     volatile Room room;
-    String playerId, nickname, token;
+    volatile String playerId;
+    String nickname, token;
 
     ClientHandler(Socket socket, Server server) { this.socket = socket; this.server = server; }
 
@@ -21,30 +27,53 @@ class ClientHandler implements Runnable {
         try (socket;
              BufferedReader in = new BufferedReader(
                      new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
-            out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
-            socket.setKeepAlive(true);
+            socket.setSoTimeout(15_000); // клиент шлёт PING каждые 5 с
+            writer = new Thread(this::writeLoop, "writer");
+            writer.start();
+            server.timer.schedule(() -> {
+                if (playerId == null) disconnect(); // так и не представился
+            }, 10, TimeUnit.SECONDS);
             while (true) {
                 String id = null;
                 try {
                     String line = JsonUtils.readLine(in, 16384);
                     if (line == null) break;
+                    if (flooding()) {
+                        EventLog.add("Слишком много сообщений, отключаю " + nickname);
+                        break;
+                    }
                     ProtocolMessage m = JsonUtils.fromJson(line);
+                    if (m.getType() == MessageType.PING) {
+                        send(MessageType.PING, null, null);
+                        continue;
+                    }
                     id = m.getRequestId();
+                    if (id != null && !remember(id))
+                        throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Повторный requestId");
                     if (m.getData().entrySet().stream().anyMatch(e -> e.getValue().isJsonNull()))
                         throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Пустое поле в data");
                     handle(m);
                 } catch (ProtocolException e) {
+                    EventLog.add("Отклонён запрос " + nickname + ": " + e.getErrorCode() + ", " + e.getMessage());
                     send(MessageType.ERROR, id, new ErrorData(e.getErrorCode().name(), e.getMessage()));
                     if (e.getErrorCode() == ErrorCode.MESSAGE_TOO_LONG) break;
                 } catch (RuntimeException e) {
+                    EventLog.add("Внутренняя ошибка у " + nickname + ": " + e);
                     e.printStackTrace();
                     send(MessageType.ERROR, id,
                             new ErrorData(ErrorCode.INTERNAL_ERROR.name(), "Внутренняя ошибка сервера"));
                 }
             }
+            // даём отправить то, что уже в очереди (например, последний ERROR)
+            outbox.offer("");
+            writer.join(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (IOException e) {
-            System.out.println("Соединение потеряно: " + nickname);
+            EventLog.add("Соединение потеряно: " + nickname + " (" + e.getMessage() + ")");
         } finally {
+            if (writer != null) writer.interrupt();
+            if (playerId != null) EventLog.add("Отключился " + nickname);
             Room r = room;
             if (r != null) r.leave(this);
         }
@@ -70,6 +99,7 @@ class ClientHandler implements Runnable {
             nickname = name.trim();
             playerId = UUID.randomUUID().toString();
             token = UUID.randomUUID().toString();
+            EventLog.add("Подключился " + nickname + " " + socket.getRemoteSocketAddress());
             sendConnected(m.getRequestId());
             return;
         }
@@ -104,13 +134,39 @@ class ClientHandler implements Runnable {
         r.handle(this, m);
     }
 
-    synchronized void send(MessageType type, String id, Object data) {
+    /** Не блокирует комнату: в сокет пишет отдельный поток */
+    void send(MessageType type, String id, Object data) {
+        if (!outbox.offer(JsonUtils.toJson(JsonUtils.message(type, id, data)) + "\n"))
+            disconnect(); // клиент не успевает читать
+    }
+
+    private void writeLoop() {
         try {
-            out.write(JsonUtils.toJson(JsonUtils.message(type, id, data)));
-            out.write('\n');
-            out.flush();
+            Writer out = new BufferedWriter(
+                    new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+            for (String line = outbox.take(); !line.isEmpty(); line = outbox.take()) {
+                out.write(line);
+                out.flush();
+            }
         } catch (IOException e) {
-            try { socket.close(); } catch (IOException ignored) { }
+            disconnect();
+        } catch (InterruptedException e) {
+            // соединение закрывается
         }
+    }
+
+    private boolean flooding() {
+        long now = System.nanoTime();
+        if (now - windowStart > 1_000_000_000L) {
+            windowStart = now;
+            windowCount = 0;
+        }
+        return ++windowCount > 50;
+    }
+
+    private boolean remember(String id) {
+        if (!seenIds.add(id)) return false;
+        if (seenIds.size() > 100) seenIds.remove(seenIds.iterator().next());
+        return true;
     }
 }
