@@ -20,7 +20,7 @@ public class Server {
     public void start(int port) throws IOException {
         ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket ss = new ServerSocket(port)) {
-            System.out.println("Сервер запущен, порт " + port);
+            EventLog.add("Сервер запущен, порт " + port);
             serverSocket = ss;
             while (running) {
                 ClientHandler handler = new ClientHandler(ss.accept(), this);

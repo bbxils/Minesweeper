@@ -32,8 +32,11 @@ class Room {
         if (status == Status.FINISHED) throw new ProtocolException(ErrorCode.ROOM_NOT_FOUND, "Комната закрыта");
         if (status != Status.WAITING) throw new ProtocolException(ErrorCode.GAME_ALREADY_STARTED, "Матч уже идёт");
         if (members.size() == 2) throw new ProtocolException(ErrorCode.ROOM_FULL, "Комната заполнена");
+        if (members.stream().anyMatch(x -> x.client.nickname.equalsIgnoreCase(c.nickname)))
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Этот ник в комнате уже занят");
         members.add(new Member(c));
         c.room = this;
+        log(c.nickname + " вошёл в комнату");
         members.forEach(x -> x.ready = false);
         sendUpdate();
     }
@@ -51,6 +54,7 @@ class Room {
                 if (members.size() == 2 && members.stream().allMatch(x -> x.ready)) {
                     status = Status.RUNNING;
                     game = new GameSession();
+                    log("матч начался");
                     broadcast(MessageType.GAME_START, new GameStartData(
                             GameBoard.SIZE, GameBoard.SIZE, GameBoard.MINES, GameBoard.SAFE));
                 }
@@ -59,6 +63,7 @@ class Room {
                 requireRunning();
                 CellCoordsData d = JsonUtils.data(m, CellCoordsData.class, "x", "y");
                 List<OpenedCellData> cells = game.open(me.state, d.getX(), d.getY());
+                if (cells.get(0).getResult() == CellOutcome.MINE) log(c.nickname + " подорвался на мине");
                 c.send(MessageType.CELL_RESULT, id,
                         cellResult(me, cells, GameSession.stunRemainingMs(me.state)));
                 sendProgress();
@@ -86,6 +91,7 @@ class Room {
                 if (GameRules.area(type) > 0) requireCoords(m);
                 Member victim = type == AbilityType.COUNTER ? me : opponent(me);
                 GameSession.Effect e = game.use(me.state, opponent(me).state, c.playerId, type, d.getTarget());
+                log(c.nickname + " применил " + type);
                 c.send(MessageType.ABILITY_RESULT, id, new AbilityResultData(true, type, me.state.charges));
                 if (type == AbilityType.COUNTER) {
                     e.task.cancel(false);
@@ -108,14 +114,17 @@ class Room {
     synchronized void leave(ClientHandler c) {
         Member gone = members.stream().filter(x -> x.client == c).findFirst().orElse(null);
         if (gone == null || status == Status.FINISHED) return;
+        log(c.nickname + " вышел или потерял связь (комната: " + status + ")");
         if (status == Status.WAITING) {
             members.remove(gone);
             members.forEach(x -> x.ready = false);
             if (members.isEmpty()) close(); else sendUpdate();
-        } else if (status == Status.PAUSED) {
+        }
+        else if (status == Status.PAUSED) {
             timeout.cancel(false);
             close();
-        } else {
+        }
+        else {
             status = Status.PAUSED;
             members.forEach(x -> x.state.effects.forEach(GameSession.Effect::pause));
             members.forEach(x -> GameSession.pause(x.state));
@@ -123,9 +132,10 @@ class Room {
             disconnected = c;
             other.client.send(MessageType.PLAYER_DISCONNECTED, null, new ConnectResultData(c.playerId));
             other.client.send(MessageType.GAME_PAUSED, null, pauseData());
-            timeout = server.timer.schedule(() -> expire(other), 30, TimeUnit.SECONDS);
+            timeout = server.timer.schedule(() -> logged(() -> expire(other)), 30, TimeUnit.SECONDS);
         }
     }
+
     synchronized boolean hasToken(String token) {
         return members.stream().anyMatch(x -> x.client.token.equals(token));
     }
@@ -135,28 +145,32 @@ class Room {
         if (me == null || (status != Status.RUNNING && status != Status.PAUSED))
             throw new ProtocolException(ErrorCode.INVALID_TOKEN, "Матч для переподключения не найден");
         ClientHandler old = me.client;
-        // вернулся не тот, кого ждём: соперник всё ещё отключён
-        boolean stillPaused = status == Status.PAUSED && old != disconnected;
+
+        // вернуться можно только на место отключившегося, чужую живую сессию не отбираем
+        if (status != Status.PAUSED || old != disconnected)
+            throw new ProtocolException(ErrorCode.INVALID_TOKEN, "Этот игрок уже в сети");
         c.playerId = old.playerId;
         c.nickname = old.nickname;
         c.token = token;
         c.room = this;
         me.client = c;
         old.room = null;
-        old.disconnect(); // если сервер ещё не заметил обрыв старого соединения
 
+        log(c.nickname + " переподключился");
         c.sendConnected(requestId);
         sendUpdate();
         c.send(MessageType.GAME_START, null, new GameStartData(
                 GameBoard.SIZE, GameBoard.SIZE, GameBoard.MINES, GameBoard.SAFE));
         List<OpenedCellData> cells = game.openedCells(me.state);
-        long stun = status == Status.PAUSED ? me.state.frozenStunMs : GameSession.stunRemainingMs(me.state);
+        long stun = me.state.frozenStunMs;
         int i = 0;
         do { // порциями, чтобы строка не превысила лимит клиента
             c.send(MessageType.CELL_RESULT, null,
                     cellResult(me, cells.subList(i, Math.min(i + 60, cells.size())), stun));
             i += 60;
-        } while (i < cells.size());
+        }
+        while (i < cells.size());
+
         for (int y = 0; y < GameBoard.SIZE; y++)
             for (int x = 0; x < GameBoard.SIZE; x++)
                 if (me.state.flags[y][x])
@@ -166,22 +180,18 @@ class Room {
             for (GameSession.Effect e : m.state.effects)
                 c.send(MessageType.ABILITY_EFFECT, null, effectData(m, e));
 
-        if (stillPaused) {
-            c.send(MessageType.GAME_PAUSED, null, pauseData());
-        } else if (status == Status.PAUSED) {
-            timeout.cancel(false);
-            status = Status.RUNNING;
-            disconnected = null;
-            members.forEach(x -> {
-                GameSession.resume(x.state);
-                x.state.effects.forEach(e -> {
-                    e.resume();
-                    schedule(x, e);
-                });
+        timeout.cancel(false);
+        status = Status.RUNNING;
+        disconnected = null;
+        members.forEach(x -> {
+            GameSession.resume(x.state);
+            x.state.effects.forEach(e -> {
+                e.resume();
+                schedule(x, e);
             });
-            broadcast(MessageType.PLAYER_RECONNECTED, new PlayerIdData(c.playerId));
-            broadcast(MessageType.GAME_RESUMED, new GameResumedData(0));
-        }
+        });
+        broadcast(MessageType.PLAYER_RECONNECTED, new PlayerIdData(c.playerId));
+        broadcast(MessageType.GAME_RESUMED, new GameResumedData(0));
     }
 
     private static void requireCoords(ProtocolMessage m) {
@@ -192,7 +202,7 @@ class Room {
     }
 
     private void schedule(Member victim, GameSession.Effect e) {
-        e.task = server.timer.schedule(() -> expireEffect(victim, e), e.remainingNanos(), TimeUnit.NANOSECONDS);
+        e.task = server.timer.schedule(() -> logged(() -> expireEffect(victim, e)), e.remainingNanos(), TimeUnit.NANOSECONDS);
     }
 
     private synchronized void expireEffect(Member victim, GameSession.Effect e) {
@@ -224,14 +234,20 @@ class Room {
         winner.client.send(MessageType.RECONNECT_TIMEOUT, null, null);
         finish(winner, "DISCONNECT_TIMEOUT");
     }
-    private Member opponent(Member m) { return members.get(members.get(0) == m ? 1 : 0); }
+
+    private Member opponent(Member m) {
+        return members.get(members.get(0) == m ? 1 : 0);
+    }
+
     private void finish(Member winner, String reason) {
+        log("победил " + winner.client.nickname + ", причина " + reason);
         broadcast(MessageType.GAME_OVER, new GameOverData(
                 winner.client.playerId, opponent(winner).client.playerId, reason));
         close();
     }
     private void close() {
         status = Status.FINISHED;
+        log("комната закрыта");
         members.forEach(x -> x.state.effects.forEach(e -> e.task.cancel(false)));
         members.forEach(x -> x.client.room = null);
         server.rooms.remove(code);
@@ -240,11 +256,13 @@ class Room {
         if (status == Status.PAUSED) throw new ProtocolException(ErrorCode.GAME_PAUSED, "Пауза");
         if (status != Status.RUNNING) throw new ProtocolException(ErrorCode.GAME_NOT_RUNNING, "Матч не идёт");
     }
+
     private void sendUpdate() {
         broadcast(MessageType.ROOM_UPDATE, with(new RoomUpdateData(code, members.stream()
                 .map(x -> new PlayerInfoData(x.client.playerId, x.client.nickname, x.ready)).toList()),
                 "canStart", members.size() == 2));
     }
+
     /** Добавляет поле из PROTOCOL.md, которого нет в DTO */
     private static JsonObject with(Object data, String name, Object value) {
         Gson gson = new Gson();
@@ -252,12 +270,28 @@ class Room {
         json.add(name, gson.toJsonTree(value));
         return json;
     }
+
     private static JsonObject pauseData() {
         JsonObject json = new JsonObject();
         json.addProperty("reason", "PLAYER_DISCONNECTED");
         json.addProperty("reconnectTimeoutSeconds", 30);
         return json;
     }
+
+    /** Планировщик проглатывает исключения, поэтому пишем их в журнал сами */
+    private void logged(Runnable task) {
+        try {
+            task.run();
+        } catch (RuntimeException e) {
+            log("ошибка в таймере: " + e);
+            e.printStackTrace();
+        }
+    }
+
+    private void log(String text) {
+        EventLog.add("[" + code + "] " + text);
+    }
+
     private void broadcast(MessageType type, Object data) {
         members.forEach(x -> x.client.send(type, null, data));
     }
