@@ -45,6 +45,8 @@ public class BoardPanel extends JPanel {
     private int[][] adjacent;
     private long[][] openedAt;
     private boolean[][] mineHit;
+    private long[][] mineAt;
+    private long lastBlastAt;
 
     private int cellSize;
     private int offsetX;
@@ -60,6 +62,9 @@ public class BoardPanel extends JPanel {
     private final Timer animationTimer;
 
     private List<VisualEffect> effects = List.of();
+
+    private static final long EXPLOSION_MS = 700;
+    private static final long SHAKE_MS = 300;
 
     public BoardPanel(int rows, int columns) {
         setBackground(Theme.BACKGROUND);
@@ -178,6 +183,8 @@ public class BoardPanel extends JPanel {
         adjacent = new int[rows][columns];
         openedAt = new long[rows][columns];
         mineHit = new boolean[rows][columns];
+        mineAt = new long[rows][columns];
+        lastBlastAt = 0;
         repaint();
     }
 
@@ -186,6 +193,11 @@ public class BoardPanel extends JPanel {
             return;
         }
         mineHit[y][x] = true;
+        mineAt[y][x] = System.currentTimeMillis();
+        lastBlastAt = mineAt[y][x];
+        if (!animationTimer.isRunning()) {
+            animationTimer.start();
+        }
         repaint();
     }
 
@@ -271,6 +283,12 @@ public class BoardPanel extends JPanel {
 
         computeLayout();
         long now = System.currentTimeMillis();
+        long sinceBlast = now - lastBlastAt;
+        if (sinceBlast < SHAKE_MS) {
+            double power = (1 - sinceBlast / (double) SHAKE_MS) * cellSize * 0.25;
+            g2.translate((int) (Math.sin(sinceBlast * 0.09) * power),
+                    (int) (Math.cos(sinceBlast * 0.13) * power));
+        }
         int size = cellSize - GAP;
         int arc = Math.max(4, cellSize / 5);
         g2.setFont(new Font("SansSerif", Font.BOLD, Math.max(10, cellSize * 11 / 20)));
@@ -286,6 +304,7 @@ public class BoardPanel extends JPanel {
         if (targetListener != null && hoverX >= 0) {
             drawTarget(g2);
         }
+        drawExplosions(g2, now);
         if (dimmed) {
             g2.setColor(new Color(0, 0, 0, 140));
             g2.fillRect(0, 0, getWidth(), getHeight());
@@ -332,6 +351,43 @@ public class BoardPanel extends JPanel {
         g2.fillOval(cx - r, cy - r, r * 2, r * 2);
     }
 
+    private void drawExplosions(Graphics2D g2, long now) {
+        Color[] sparks = {new Color(0xFFEE58), new Color(0xFFA726), new Color(0xEF5350)};
+        for (int y = 0; y < rows; y++) {
+            for (int x = 0; x < columns; x++) {
+                long age = now - mineAt[y][x];
+                if (age >= EXPLOSION_MS) {
+                    continue;
+                }
+                float t = Math.max(0f, age / (float) EXPLOSION_MS);
+                float ease = 1 - (1 - t) * (1 - t);   // быстро в начале, медленнее в конце
+                int cx = offsetX + x * cellSize + cellSize / 2;
+                int cy = offsetY + y * cellSize + cellSize / 2;
+
+                if (t < 0.25f) {
+                    int r = (int) (cellSize * (0.4 + t * 4));
+                    g2.setColor(new Color(255, 250, 220, (int) (230 * (1 - t / 0.25f))));
+                    g2.fillOval(cx - r, cy - r, r * 2, r * 2);
+                }
+
+                int ring = (int) (cellSize * (0.5 + 2.2 * ease));
+                g2.setColor(new Color(255, 152, 0, (int) (255 * (1 - t))));
+                g2.setStroke(new BasicStroke(Math.max(1f, cellSize * 0.25f * (1 - t))));
+                g2.drawOval(cx - ring, cy - ring, ring * 2, ring * 2);
+
+                int size = Math.max(2, (int) (cellSize * 0.28 * (1 - t)));
+                for (int i = 0; i < 14; i++) {
+                    double angle = i * Math.PI * 2 / 14 + (i % 2) * 0.25;
+                    double distance = cellSize * (0.4 + (1.8 + (i % 3) * 0.6) * ease);
+                    int px = cx + (int) (Math.cos(angle) * distance);
+                    int py = cy + (int) (Math.sin(angle) * distance);
+                    g2.setColor(sparks[i % sparks.length]);
+                    g2.fillOval(px - size / 2, py - size / 2, size, size);
+                }
+            }
+        }
+    }
+
     private void drawCentered(Graphics2D g2, String text, int px, int py, int size) {
         FontMetrics fm = g2.getFontMetrics();
         int tx = px + (size - fm.stringWidth(text)) / 2;
@@ -368,6 +424,9 @@ public class BoardPanel extends JPanel {
         for (int y = 0; y < rows; y++) {
             for (int x = 0; x < columns; x++) {
                 if (opened[y][x] && now - openedAt[y][x] < FADE_MS) {
+                    return true;
+                }
+                if (now - mineAt[y][x] < EXPLOSION_MS) {
                     return true;
                 }
             }
