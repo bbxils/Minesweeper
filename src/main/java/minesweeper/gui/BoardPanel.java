@@ -189,14 +189,22 @@ public class BoardPanel extends JPanel {
     }
 
     public void showMine(int x, int y) {
+        showMine(x, y, true);
+    }
+
+    public void showMine(int x, int y, boolean animate) {
         if (!isInside(x, y)) {
             return;
         }
         mineHit[y][x] = true;
-        mineAt[y][x] = System.currentTimeMillis();
-        lastBlastAt = mineAt[y][x];
-        if (!animationTimer.isRunning()) {
-            animationTimer.start();
+        if (animate) {
+            mineAt[y][x] = System.currentTimeMillis();
+            lastBlastAt = mineAt[y][x];
+            if (!animationTimer.isRunning()) {
+                animationTimer.start();
+            }
+        } else {
+            mineAt[y][x] = 0L;
         }
         repaint();
     }

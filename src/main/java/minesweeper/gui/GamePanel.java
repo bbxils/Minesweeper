@@ -23,6 +23,8 @@ public class GamePanel extends JPanel {
     private final ChargesIndicator charges = new ChargesIndicator(MAX_CHARGES);
     private final JLabel chargesLabel =
             Theme.label("Заряды: 0 / " + MAX_CHARGES, Theme.HEADER, Theme.TEXT);
+    private final JLabel streakLabel =
+            Theme.label("Серия: 0", Theme.BODY, Theme.TEXT_MUTED);
     private final AbilityPanel abilities = new AbilityPanel(this::onAbilityClicked);
     private final ChatPanel chat;
     private final JLabel connectionLabel = new JLabel();
@@ -103,7 +105,11 @@ public class GamePanel extends JPanel {
         chargesBox.setBackground(Theme.PANEL);
         chargesBox.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
         chargesLabel.setHorizontalAlignment(JLabel.CENTER);
-        chargesBox.add(chargesLabel, BorderLayout.NORTH);
+        JPanel chargeInfo = new JPanel(new GridLayout(2, 1, 0, 3));
+        chargeInfo.setOpaque(false);
+        chargeInfo.add(chargesLabel);
+        chargeInfo.add(streakLabel);
+        chargesBox.add(chargeInfo, BorderLayout.NORTH);
         chargesBox.add(charges, BorderLayout.CENTER);
 
         JPanel upper = new JPanel(new BorderLayout(0, 12));
@@ -158,6 +164,7 @@ public class GamePanel extends JPanel {
         myProgress.reset(myNickname + " (вы)", safeCellCount);
         opponentProgress.reset(opponentNickname, safeCellCount);
         setCharges(0);
+        setStreak(0);
         chat.clear();
         stunTimer.stop();
         stunLeft = 0;
@@ -170,14 +177,43 @@ public class GamePanel extends JPanel {
         board.showOpenedCell(x, y, adjacentMines);
     }
 
-    public void showMineHit(int x, int y, int seconds) {
-        board.showMine(x, y);
-        showMineStun(seconds);
+    public void showMine(int x, int y) {
+        showMine(x, y, false);
+    }
+
+    public void showMine(int x, int y, boolean animate) {
+        board.showMine(x, y, animate);
     }
 
     public void showMineStun(int seconds) {
-        stunLeft = seconds;
-        stunTimer.restart();
+        if (seconds <= 0) {
+            stunLeft = 0;
+            stunTimer.stop();
+        } else {
+            stunLeft = seconds;
+            stunTimer.restart();
+        }
+        refreshState();
+    }
+
+    public void resetForMenu() {
+        board.cancelTargeting();
+        board.resetBoard(16, 16);
+        clearAiming();
+        stunTimer.stop();
+        stunLeft = 0;
+        effects.clear();
+        effects.setPaused(false);
+        reconnectTimer.stop();
+        reconnectLeft = -1;
+        paused = false;
+        pauseText = "";
+        setCharges(0);
+        setStreak(0);
+        myProgress.reset("Вы", 216);
+        opponentProgress.reset("Соперник", 216);
+        chat.clear();
+        setConnectionStatus(false, "Нет соединения");
         refreshState();
     }
 
@@ -219,6 +255,10 @@ public class GamePanel extends JPanel {
 
     public void setOpponentProgress(int openedSafeCount) {
         opponentProgress.setOpened(openedSafeCount);
+    }
+
+    public void setStreak(int streak) {
+        streakLabel.setText("Серия: " + Math.max(0, streak));
     }
 
     public void setCharges(int count) {

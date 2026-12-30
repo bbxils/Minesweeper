@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.prefs.Preferences;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Связывает GUI и сеть. Действия пользователя превращает в сообщения,
@@ -24,7 +26,6 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     private enum Phase { MENU, CONNECTING, LOBBY, GAME, RECONNECTING, RESULT }
 
     private static final int DEFAULT_PORT = 5555;
-    private static final int STUN_SECONDS = 3;
     private static final int RECONNECT_SECONDS = 30;
     private static final int RECONNECT_TRY_MS = 2000;
     private String serverHost;
@@ -32,10 +33,11 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     private String sessionToken;
     private Timer reconnectTimer;
     private long reconnectDeadline;
+    private boolean reconnectAttemptInProgress;
 
     private MainFrame frame;
     private ResultPanel resultPanel;
-    private Client client;
+    private volatile Client client;
     private Phase phase = Phase.MENU;
 
     private String myPlayerId;
@@ -46,6 +48,11 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     private List<PlayerInfoData> players = new ArrayList<>();
 
     private final Preferences prefs = Preferences.userNodeForPackage(AppController.class);
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "client-sender");
+        thread.setDaemon(true);
+        return thread;
+    });
     private String roomCode;
     private boolean rejoinFromMenu;
 
@@ -61,7 +68,9 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     }
 
     public void shutdown() {
+        stopReconnectTimer();
         disconnect();
+        sendExecutor.shutdownNow();
     }
 
     // MenuActions
@@ -91,9 +100,11 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
 
     @Override
     public void onLeaveRoom() {
-        send(MessageType.LEAVE_ROOM, null);
-        frame.getLobbyPanel().resetState();
-        backToMenu();
+        // Сначала гарантированно ставим LEAVE_ROOM в сеть, затем закрываем соединение.
+        send(MessageType.LEAVE_ROOM, null, () -> {
+            frame.getLobbyPanel().resetState();
+            backToMenu();
+        });
     }
 
     //  GameActions
@@ -121,13 +132,17 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     // Подключение
 
     private void startConnection(String address, String nickname, boolean create, String joinCode) {
+        if (phase != Phase.MENU) {
+            return;
+        }
+
         final String host;
         final int port;
         try {
             int colon = address.lastIndexOf(':');
             host = colon < 0 ? address : address.substring(0, colon);
             port = colon < 0 ? DEFAULT_PORT : Integer.parseInt(address.substring(colon + 1));
-            if (host.isBlank()) {
+            if (host.isBlank() || port < 1 || port > 65535) {
                 throw new NumberFormatException();
             }
         } catch (NumberFormatException e) {
@@ -193,6 +208,10 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             public void onDisconnected() {
                 SwingUtilities.invokeLater(() -> {
                     if (client == c) {
+                        if (phase == Phase.RECONNECTING) {
+                            client = null;
+                            reconnectAttemptInProgress = false;
+                        }
                         connectionLost();
                     }
                 });
@@ -201,15 +220,35 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
     }
 
     private void send(MessageType type, Object data) {
+        send(type, data, null);
+    }
+
+    private void send(MessageType type, Object data, Runnable afterSend) {
         Client c = client;
         if (c == null) {
+            if (afterSend != null) {
+                afterSend.run();
+            }
             return;
         }
-        try {
-            c.send(type, data);
-        } catch (IOException e) {
-            connectionLost();
-        }
+        sendExecutor.execute(() -> {
+            if (client != c) {
+                return;
+            }
+            try {
+                c.send(type, data);
+            } catch (IOException e) {
+                SwingUtilities.invokeLater(() -> {
+                    if (client == c) {
+                        connectionLost();
+                    }
+                });
+            } finally {
+                if (afterSend != null) {
+                    SwingUtilities.invokeLater(afterSend);
+                }
+            }
+        });
     }
 
     private void disconnect() {
@@ -221,13 +260,13 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             } catch (IOException ignored) {
             }
         }
+        reconnectAttemptInProgress = false;
     }
 
     private void connectionLost() {
         switch (phase) {
             case GAME -> beginReconnect();
             case MENU, RESULT, RECONNECTING -> {
-                // уже обрабатывается или экран не в матче
             }
             default -> failToMenu("Соединение с сервером потеряно");
         }
@@ -237,8 +276,12 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
         rejoinFromMenu = false;
         disconnect();
         phase = Phase.RECONNECTING;
+        reconnectAttemptInProgress = false;
         reconnectDeadline = System.currentTimeMillis() + RECONNECT_SECONDS * 1000L;
-        frame.getGamePanel().setConnectionStatus(false, "Переподключение...");
+        GamePanel game = frame.getGamePanel();
+        game.setPaused(true, "Соединение потеряно. Матч на паузе.");
+        game.startReconnectCountdown(RECONNECT_SECONDS);
+        game.setConnectionStatus(false, "Переподключение...");
         reconnectTimer = new Timer(RECONNECT_TRY_MS, e -> tryReconnect());
         reconnectTimer.setInitialDelay(0);
         reconnectTimer.start();
@@ -256,6 +299,10 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             return;
         }
         frame.getGamePanel().setConnectionStatus(false, "Переподключение... " + left + " с");
+        if (reconnectAttemptInProgress) {
+            return;
+        }
+        reconnectAttemptInProgress = true;
 
         Client c = new Client();
         client = c;
@@ -267,6 +314,16 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
                 c.connect(host, port, listenerFor(c));
                 c.send(MessageType.RECONNECT, new ReconnectData(token));
             } catch (IOException e) {
+                try {
+                    c.close();
+                } catch (IOException ignored) {
+                }
+                SwingUtilities.invokeLater(() -> {
+                    if (client == c && phase == Phase.RECONNECTING) {
+                        client = null;
+                        reconnectAttemptInProgress = false;
+                    }
+                });
             }
         }, "reconnect").start();
     }
@@ -282,6 +339,11 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
         stopReconnectTimer();
         disconnect();
         phase = Phase.MENU;
+        sessionToken = null;
+        myPlayerId = null;
+        roomCode = null;
+        rejoinFromMenu = false;
+        frame.getGamePanel().resetForMenu();
         MenuPanel menu = frame.getMenuPanel();
         menu.setBusy(false);
         menu.setConnectionStatus(false, "Нет соединения");
@@ -293,6 +355,11 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
         stopReconnectTimer();
         disconnect();
         phase = Phase.MENU;
+        sessionToken = null;
+        myPlayerId = null;
+        roomCode = null;
+        rejoinFromMenu = false;
+        frame.getGamePanel().resetForMenu();
         MenuPanel menu = frame.getMenuPanel();
         menu.setBusy(false);
         menu.setConnectionStatus(false, "Нет соединения");
@@ -346,7 +413,8 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             sessionToken = d.getSessionToken();
         }
         if (phase == Phase.RECONNECTING) {
-            stopReconnectTimer();
+            reconnectAttemptInProgress = false;
+            // После CONNECT_RESULT сервер пришлёт GAME_START и полное состояние поля.
             return;
         }
         frame.getMenuPanel().setConnectionStatus(true, "Подключено: " + serverAddress);
@@ -407,9 +475,16 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
         CellResultData d = JsonUtils.data(m, CellResultData.class);
         GamePanel game = frame.getGamePanel();
         if (d.getCells() != null) {
+            boolean restoringSnapshot = m.getRequestId() == null;
+            boolean animateMine = !restoringSnapshot && d.getStunRemainingMs() > 0;
+            boolean mineAnimationUsed = false;
             for (OpenedCellData c : d.getCells()) {
                 if (c.getResult() == CellOutcome.MINE) {
-                    game.showMineHit(c.getX(), c.getY(), STUN_SECONDS);
+                    boolean animateThisMine = animateMine && !mineAnimationUsed;
+                    game.showMine(c.getX(), c.getY(), animateThisMine);
+                    if (animateThisMine) {
+                        mineAnimationUsed = true;
+                    }
                 } else {
                     int around = c.getAdjacentMines() == null ? 0 : c.getAdjacentMines();
                     game.showOpenedCell(c.getX(), c.getY(), around);
@@ -417,6 +492,7 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             }
         }
         game.setMyProgress(d.getOpenedSafeCount());
+        game.setStreak(d.getStreak());
         if (m.getData().has("charges")) {
             game.setCharges(m.getData().get("charges").getAsInt());
         }
@@ -458,8 +534,13 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
         resultPanel.showResult(won, nameOf(d.getWinnerId()), nameOf(d.getLoserId()),
                 reasonText(d.getReason(), won));
         phase = Phase.RESULT;
+        stopReconnectTimer();
+        if (roomCode != null) {
+            prefs.remove(sessionKey(roomCode));
+        }
+        sessionToken = null;
+        frame.getGamePanel().resetForMenu();
         frame.showScreen(MainFrame.RESULT);
-        prefs.remove(sessionKey(roomCode));
     }
 
     private void onError(ProtocolMessage m) {
@@ -471,9 +552,27 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
                     JOptionPane.WARNING_MESSAGE);
             case GAME -> frame.getGamePanel().addChatMessage("Система", text);
             case RECONNECTING -> {
+                reconnectAttemptInProgress = false;
                 System.out.println("Переподключение: " + d.getCode() + " " + d.getMessage());
-                if ("SESSION_NOT_FOUND".equals(d.getCode())) {
-                    prefs.remove(sessionKey(roomCode));
+                if (("INVALID_TOKEN".equals(d.getCode()) || "SESSION_NOT_FOUND".equals(d.getCode()))
+                        && rejoinFromMenu) {
+                    if (roomCode != null) {
+                        prefs.remove(sessionKey(roomCode));
+                    }
+                    String address = serverAddress;
+                    String nickname = myNickname;
+                    boolean create = pendingCreate;
+                    String code = pendingJoinCode;
+                    disconnect();
+                    phase = Phase.MENU;
+                    sessionToken = null;
+                    roomCode = null;
+                    rejoinFromMenu = false;
+                    startConnection(address, nickname, create, code);
+                } else if ("INVALID_TOKEN".equals(d.getCode()) || "SESSION_NOT_FOUND".equals(d.getCode())) {
+                    if (roomCode != null) {
+                        prefs.remove(sessionKey(roomCode));
+                    }
                     failToMenu(text);
                 } else if (rejoinFromMenu) {
                     failToMenu(text);
@@ -519,9 +618,10 @@ public class AppController implements MenuActions, LobbyActions, GameActions {
             case "ROOM_NOT_FOUND" -> "Комната с таким кодом не найдена";
             case "ROOM_FULL" -> "В комнате уже два игрока";
             case "GAME_ALREADY_STARTED" -> "Матч в этой комнате уже идёт";
-            case "INVALID_REQUEST" -> "Некорректные данные";
+            // Сервер передаёт полезное пояснение, например «Этот ник в комнате уже занят».
+            case "INVALID_REQUEST" -> fallback;
             case "PLAYER_STUNNED" -> "Вы оглушены";
-            case "SESSION_NOT_FOUND" -> "Время на возвращение вышло, матч завершён";
+            case "SESSION_NOT_FOUND", "INVALID_TOKEN" -> "Не удалось восстановить матч: токен недействителен или время возвращения истекло";
             case "NO_CHARGES" -> "Не хватает зарядов";
             case "CELL_BLOCKED" -> "Клетка заблокирована способностью";
             default -> fallback;
