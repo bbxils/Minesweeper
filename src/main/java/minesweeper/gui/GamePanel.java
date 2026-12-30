@@ -76,11 +76,7 @@ public class GamePanel extends JPanel {
         bars.setOpaque(false);
         bars.add(myProgress);
         bars.add(opponentProgress);
-        JPanel status = new JPanel(new BorderLayout(20, 0));
-        status.setOpaque(false);
-        status.add(connectionLabel, BorderLayout.WEST);
-        status.add(effectsLabel, BorderLayout.CENTER);
-        top.add(status, BorderLayout.SOUTH);
+        top.add(bars, BorderLayout.NORTH);
 
         bannerLabel.setOpaque(true);
         bannerLabel.setForeground(Theme.BACKGROUND);
@@ -90,7 +86,11 @@ public class GamePanel extends JPanel {
         top.add(bannerLabel, BorderLayout.CENTER);
 
         connectionLabel.setFont(Theme.BODY);
-        top.add(connectionLabel, BorderLayout.SOUTH);
+        JPanel status = new JPanel(new BorderLayout(20, 0));
+        status.setOpaque(false);
+        status.add(connectionLabel, BorderLayout.WEST);
+        status.add(effectsLabel, BorderLayout.CENTER);
+        top.add(status, BorderLayout.SOUTH);
         return top;
     }
 
